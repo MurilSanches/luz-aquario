@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as p from '../js/protocolo.js';
-import { deRegistros, paraRegistros, nivelNaHora, gerarDia, validar, horasDeLuz, fatorAclimatacao } from '../js/curva.js';
+import { deRegistros, paraRegistros, nivelNaHora, compor, gerarDia, validar, horasDeLuz, fatorAclimatacao } from '../js/curva.js';
 import { Lampada } from '../js/lampada.js';
 import { Controle } from '../js/controle.js';
 import { transporteDemo } from '../js/transporte.js';
@@ -62,75 +62,127 @@ async function montar({ hora = 12 } = {}) {
   const demo = transporteDemo();
   const lampada = new Lampada(demo, { esperar: async () => {} });
   await lampada.iniciar();
+  const relogio = { d: new Date(2026, 11, 12, hora, 0, 0) };
+  const memoria = { base: null, temporario: null, aclimatacao: null };
+  const opcoes = { duracao: 20, rampa: true };
   const controle = new Controle(lampada, {
-    agora: () => new Date(2026, 11, 12, hora, 0, 0), esperar: async () => {}, duracao: () => 20,
+    memoria, agora: () => relogio.d, esperar: async () => {},
+    duracao: () => opcoes.duracao, comRampa: () => opcoes.rampa,
   });
+  await controle.sincronizar();
   const niveisEnviados = () => demo.escritos.filter((c) => c.startsWith('rtvall00'))
     .map((c) => [0, 1, 2, 3].map((i) => Number(c.slice(8 + i * 3, 11 + i * 3))));
-  return { demo, lampada, controle, niveisEnviados };
+  const gravada = (minuto) => nivelNaHora(deRegistros(lampada.registros), minuto);
+  return { demo, lampada, controle, memoria, opcoes, relogio, niveisEnviados, gravada };
 }
 
-function semSalto(lista, maximo) {
-  for (let i = 1; i < lista.length; i++) {
-    for (let c = 0; c < 4; c++) {
-      assert.ok(Math.abs(lista[i][c] - lista[i - 1][c]) <= maximo, `salto de ${lista[i - 1]} para ${lista[i]}`);
-    }
-  }
-}
-
-test('conectar so le: unico comando enviado e o aperto de mao', async () => {
-  const { demo, lampada } = await montar();
+test('conectar nao muda nada: so o aperto de mao', async () => {
+  const { demo, lampada, memoria } = await montar();
   assert.deepEqual(demo.escritos, ['xd_ble_flagpass001']);
   assert.equal(lampada.agendaCompleta, true);
-  assert.equal(deRegistros(lampada.registros).anoitecer, 21 * 60);
+  assert.equal(memoria.base.agenda.anoitecer, 21 * 60);
 });
 
-test('desligar desce em rampa e so entao corta a energia', async () => {
-  const { demo, lampada, controle, niveisEnviados } = await montar();
-  await controle.desligar();
-  const n = niveisEnviados();
-  assert.deepEqual(n[0], [60, 50, 40, 40]); // segura a luz da agenda ao sair do automatico
-  assert.deepEqual(n.at(-1), [0, 0, 0, 0]);
-  semSalto(n, 6);
-  assert.equal(demo.escritos.at(-1), 'app_pwm_on000000');
-  assert.equal(lampada.estado.ligada, false);
-});
+const agenda = dia(); // 10:00 a 18:00, rampa de 60 min, [80,40,20,0]
 
-test('ligar comeca do zero, sobe em rampa e volta para a agenda', async () => {
-  const { demo, lampada, controle, niveisEnviados } = await montar();
-  await controle.desligar();
-  demo.escritos.length = 0;
-  await controle.ligar([10, 10, 10, 10]);
-  const n = niveisEnviados();
-  assert.deepEqual(n[0], [0, 0, 0, 0]);
-  assert.deepEqual(n.at(-1), [60, 50, 40, 40]);
-  semSalto(n, 6);
+test('rampa longa fica gravada na lampada', async () => {
+  const { controle, lampada, opcoes, gravada, memoria } = await montar();
+  opcoes.duracao = 1800;
+  await controle.irPara([0, 0, 0, 100]);
   assert.equal(lampada.estado.auto, true);
+  assert.deepEqual(gravada(720), [60, 50, 40, 40]); // comeca de onde estava
+  assert.deepEqual(gravada(735), [30, 25, 20, 70]); // meio do caminho
+  assert.deepEqual(gravada(750), [0, 0, 0, 100]);
+  assert.deepEqual(gravada(1000), [0, 0, 0, 100]); // e fica
+  assert.equal(memoria.temporario.fim, 750);
+  assert.equal(memoria.base.agenda.anoitecer, 21 * 60); // agenda normal preservada
 });
 
-test('gravar agenda segura a luz, grava 10 registros e sobe suave', async () => {
-  const { demo, lampada, controle, niveisEnviados } = await montar();
-  await controle.gravarAgenda(dia(), Array(7).fill(true));
-  assert.equal(demo.escritos.filter((c) => c.startsWith('w_a_d')).length, 10);
-  semSalto(niveisEnviados(), 6);
-  assert.deepEqual(niveisEnviados().at(-1), [80, 40, 20, 0]);
-  assert.equal(lampada.estado.auto, true);
+test('rampa desligada grava a cor para valer na hora', async () => {
+  const { controle, opcoes, gravada } = await montar();
+  opcoes.rampa = false;
+  await controle.irPara([10, 20, 30, 40]);
+  assert.deepEqual(gravada(720.5), [10, 20, 30, 40]);
 });
 
-test('operacao nova cancela a rampa em andamento', async () => {
-  const { controle, lampada } = await montar();
+test('rampa de 20 s e feita pelo celular, sem salto, e depois fica gravada', async () => {
+  const { controle, niveisEnviados, gravada } = await montar();
+  await controle.irPara([0, 0, 0, 0]);
+  const n = niveisEnviados();
+  for (let i = 1; i < n.length; i++) for (let c = 0; c < 4; c++) assert.ok(Math.abs(n[i][c] - n[i - 1][c]) <= 6);
+  assert.deepEqual(gravada(720.5), [0, 0, 0, 0]);
+});
+
+test('desligar em 1 hora apaga sozinho e a manha continua normal', async () => {
+  const { controle, opcoes, gravada } = await montar();
+  opcoes.duracao = 3600;
+  await controle.desligar();
+  assert.deepEqual(gravada(750), [30, 25, 20, 20]);
+  assert.deepEqual(gravada(780), [0, 0, 0, 0]);
+  assert.deepEqual(gravada(600), [60, 50, 40, 40]);
+});
+
+test('trocar o tempo no meio da rampa refaz a partir de onde esta', async () => {
+  const { controle, opcoes, relogio, gravada, memoria } = await montar();
+  opcoes.duracao = 3600;
+  await controle.irPara([0, 0, 0, 100]);
+  relogio.d = new Date(2026, 11, 12, 12, 30, 0);
+  opcoes.duracao = 10800;
+  await controle.refazer();
+  assert.deepEqual(gravada(750), [30, 25, 20, 70]);
+  assert.equal(memoria.temporario.fim, 750 + 180);
+});
+
+test('no dia seguinte volta sozinho para a agenda normal ao conectar', async () => {
+  const { controle, relogio, opcoes, memoria, gravada } = await montar();
+  opcoes.rampa = false;
+  await controle.irPara([10, 10, 10, 10]);
+  relogio.d = new Date(2026, 11, 13, 12, 0, 0);
+  await controle.sincronizar();
+  assert.equal(memoria.temporario, null);
+  assert.deepEqual(gravada(720), [60, 50, 40, 40]);
+});
+
+test('modo foto sobe, segura e volta pela propria lampada', async () => {
+  const { controle, opcoes, gravada } = await montar();
+  opcoes.rampa = false;
+  await controle.foto(10);
+  assert.deepEqual(gravada(725), [100, 100, 100, 100]);
+  assert.deepEqual(gravada(732), [60, 50, 40, 40]);
+});
+
+test('programa temporario respeita o limite de 8 pontos e a ordem', () => {
+  const cheia = { amanhecer: 60, anoitecer: 1300, pontos: [100, 200, 300, 400, 800, 900, 1000, 1100].map((m) => ({ minuto: m, niveis: [1, 1, 1, 1] })) };
+  for (const para of [null, [50, 50, 50, 50], [0, 0, 0, 0]]) {
+    const { agenda: a } = compor({ base: cheia, agora: 500, de: [9, 9, 9, 9], para, rampa: 30 });
+    assert.ok(a.pontos.length <= 8);
+    assert.ok(a.pontos.every((p, i) => p.minuto > a.amanhecer && p.minuto < a.anoitecer && (i === 0 || p.minuto > a.pontos[i - 1].minuto)));
+  }
+});
+
+test('operacao nova substitui a que estava na fila', async () => {
+  const { controle, opcoes, gravada } = await montar();
+  opcoes.rampa = false;
   const primeira = controle.irPara([100, 100, 100, 100]);
-  const segunda = controle.irPara([0, 0, 0, 0]);
+  const segunda = controle.irPara([5, 5, 5, 5]);
   assert.equal(await primeira, false);
   assert.equal(await segunda, true);
-  assert.deepEqual(lampada.estado.niveis, [0, 0, 0, 0]);
+  assert.deepEqual(gravada(720), [5, 5, 5, 5]);
 });
 
-test('com a rampa desligada a cor muda em um comando so', async () => {
-  const { controle, niveisEnviados } = await montar();
-  await controle.irPara([10, 10, 10, 10]);
-  const antes = niveisEnviados().length;
-  controle.comRampa = () => false;
-  await controle.irPara([100, 100, 100, 100]);
-  assert.deepEqual(niveisEnviados().slice(antes), [[100, 100, 100, 100]]);
+test('gravar a agenda normal escreve exatamente os pontos', async () => {
+  const { controle, opcoes, lampada } = await montar();
+  opcoes.rampa = false;
+  await controle.salvarAgenda(agenda, Array(7).fill(true));
+  assert.deepEqual(deRegistros(lampada.registros), agenda);
+});
+
+test('voltando para a agenda em rampa, o destino nao e o escuro do comeco', async () => {
+  const { controle, opcoes } = await montar();
+  opcoes.rampa = false;
+  await controle.irPara([0, 0, 0, 0]);
+  opcoes.rampa = true;
+  opcoes.duracao = 1800;
+  await controle.voltarAgenda();
+  assert.deepEqual(controle.alvo(), [60, 50, 40, 40]);
 });

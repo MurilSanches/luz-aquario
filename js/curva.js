@@ -93,3 +93,58 @@ export function fatorAclimatacao({ inicio, dias, de }, agora) {
   const base = de / 100;
   return Math.round((base + (1 - base) * Math.min(1, passados / dias)) * 100) / 100;
 }
+
+// Programa temporario para a propria lampada fazer a mudanca (ela interpola entre os pontos),
+// sem precisar do celular. `base` e a agenda normal; `agora` e o minuto do dia.
+//   para = null  -> sai do nivel `de` e encontra a agenda normal no fim da rampa
+//   para = cores -> chega nas cores e fica nelas ate o fim do dia (ou `manter` minutos, e volta)
+// A lampada nao cruza a meia-noite: os horarios sao cortados em 23:59.
+export function compor({ base, agora, de, para = null, rampa = 0, manter = null }) {
+  const t0 = Math.min(1436, Math.max(1, agora));
+  // Rampa curta comeca no proximo minuto cheio, para nao dar salto.
+  const inicio = rampa && rampa < 15 ? t0 + 1 : t0;
+  const fim = rampa ? Math.min(1438, inicio + rampa) : t0;
+  const temBase = temJanela(base);
+  const amanhecer = temBase && base.amanhecer < t0 ? base.amanhecer : t0 - 1;
+  const ponto = (minuto, niveis) => ({ minuto, niveis: [...niveis] });
+  const passados = ordenar(base.pontos).filter((p) => p.minuto > amanhecer && p.minuto < t0);
+  const ajuste = rampa ? [ponto(t0, de), ponto(inicio, de)] : [];
+  let depois = [];
+  let anoitecer;
+
+  const voltarPara = (volta) => {
+    if (temBase && volta < base.anoitecer) {
+      ajuste.push(ponto(volta, nivelNaHora(base, volta)));
+      if (volta < base.amanhecer) ajuste.push(ponto(base.amanhecer, APAGADO));
+      depois = ordenar(base.pontos).filter((p) => p.minuto > volta && p.minuto > base.amanhecer);
+      anoitecer = base.anoitecer;
+    } else {
+      anoitecer = volta;
+    }
+  };
+
+  if (!para) {
+    voltarPara(fim);
+  } else if (manter != null) {
+    const saida = Math.min(1437, fim + manter);
+    ajuste.push(ponto(fim, para), ponto(saida, para));
+    voltarPara(Math.min(1439, saida + (rampa ? 2 : 1)));
+  } else if (para.every((v) => v === 0)) {
+    anoitecer = fim;
+  } else {
+    const ultimo = temBase && base.pontos.length ? Math.max(...base.pontos.map((p) => p.minuto)) : null;
+    const descida = ultimo == null ? 30 : Math.min(180, Math.max(1, base.anoitecer - ultimo));
+    anoitecer = temBase && base.anoitecer - descida > fim ? base.anoitecer : 1439;
+    ajuste.push(ponto(fim, para));
+    if (anoitecer - descida > fim) ajuste.push(ponto(anoitecer - descida, para));
+    else anoitecer = Math.max(anoitecer, fim + 1);
+  }
+
+  const meio = [...new Map(ajuste.map((p) => [p.minuto, p])).values()]
+    .filter((p) => p.minuto > amanhecer && p.minuto < anoitecer);
+  // A lampada tem 8 pontos: sacrifica primeiro os que ja passaram hoje.
+  let sobra = passados.length + meio.length + depois.length - PONTOS_COR;
+  if (sobra > 0) sobra -= passados.splice(0, sobra).length;
+  if (sobra > 0) depois.splice(-sobra);
+  return { agenda: { amanhecer, anoitecer, pontos: ordenar([...passados, ...meio, ...depois]) }, fim };
+}

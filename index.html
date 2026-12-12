@@ -30,8 +30,23 @@
   <section data-aba="agora">
     <div class="cartao">
       <label class="linha">Rampa (mudar aos poucos) <input type="checkbox" id="rampa" checked></label>
+      <div id="linha-duracao">
+        <label class="linha">Tempo da rampa
+          <select id="duracao">
+            <option value="20">20 s</option>
+            <option value="60">1 min</option>
+            <option value="180">3 min</option>
+            <option value="300">5 min</option>
+            <option value="1800">30 min</option>
+            <option value="3600">1 hora</option>
+            <option value="10800">3 horas</option>
+          </select>
+        </label>
+        <p class="dica">De 1 min para cima a lâmpada faz sozinha: pode fechar o app. Em 20 s, deixe a tela aberta.</p>
+      </div>
       <button id="energia" class="grande">Ligar</button>
       <button id="parar" class="secundario" hidden>Parar rampa</button>
+      <p id="situacao" class="dica"></p>
     </div>
     <div class="cartao">
       <h2>Cores</h2>
@@ -40,18 +55,8 @@
     </div>
     <div class="cartao">
       <h2>Presets</h2>
-      <div id="presets" class="chips"></div>
+      <div id="presets"></div>
       <button id="salvar-preset" class="secundario">Salvar cores atuais como preset</button>
-    </div>
-    <div class="cartao" id="linha-duracao">
-      <label class="linha">Duração da rampa (0 a 100%)
-        <select id="duracao">
-          <option value="20">20 s</option>
-          <option value="60">1 min</option>
-          <option value="180">3 min</option>
-          <option value="300">5 min</option>
-        </select>
-      </label>
     </div>
   </section>
 
@@ -93,7 +98,7 @@
   <section data-aba="extras" hidden>
     <div class="cartao">
       <h2>Modo foto / manutenção</h2>
-      <p>Sobe tudo para 100%, espera e volta como estava. <b>Deixe esta tela aberta</b>: se fechar, a luz fica forte e a agenda não volta sozinha.</p>
+      <p>Sobe tudo para 100% e depois volta para a agenda. A lâmpada faz sozinha.</p>
       <button id="foto" class="secundario">10 minutos de luz forte</button>
     </div>
     <div class="cartao">
@@ -104,25 +109,10 @@
       <p id="ac-estado"></p>
       <button id="ac-botao" class="secundario">Começar aclimatação</button>
     </div>
-  </section>
-
-  <section data-aba="teste" hidden>
     <div class="cartao">
-      <h2>Qual canal é qual cor?</h2>
-      <p>Toque em "testar": só aquele canal sobe até 10%. Escolha a cor que acendeu.</p>
-      <div id="teste-canais"></div>
-      <button id="teste-apagar" class="secundario">Apagar (com rampa)</button>
-    </div>
-    <div class="cartao">
-      <h2>Lâmpada</h2>
-      <p id="lido"></p>
-      <button id="relogio" class="secundario">Acertar relógio da lâmpada</button>
-      <button id="restaurar" class="secundario">Restaurar agenda do backup</button>
-    </div>
-    <div class="cartao">
-      <h2>Registro Bluetooth</h2>
-      <textarea id="log" readonly rows="8"></textarea>
-      <button id="copiar" class="secundario">Copiar registro</button>
+      <h2>Cópia de segurança</h2>
+      <p>Grava de volta a agenda que a lâmpada tinha na primeira conexão.</p>
+      <button id="restaurar" class="secundario">Restaurar agenda antiga</button>
     </div>
   </section>
 
@@ -130,7 +120,6 @@
     <button data-ir="agora" class="ativo">Agora</button>
     <button data-ir="horarios">Horários</button>
     <button data-ir="extras">Extras</button>
-    <button data-ir="teste">Teste</button>
   </nav>
 </main>
 

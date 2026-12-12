@@ -2,7 +2,7 @@ import { conectarBluetooth, transporteDemo } from './transporte.js';
 import { Lampada } from './lampada.js';
 import { Controle } from './controle.js';
 import {
-  HORAS_LIMITE, deRegistros, paraRegistros, nivelNaHora, gerarDia, validar, horasDeLuz, escalar, fatorAclimatacao,
+  HORAS_LIMITE, nivelNaHora, gerarDia, validar, horasDeLuz, fatorAclimatacao,
 } from './curva.js';
 
 const $ = (s) => document.querySelector(s);
@@ -10,12 +10,13 @@ const demo = new URLSearchParams(location.search).has('demo');
 const CORES = { Branco: '#f2f6ff', Azul: '#4aa3ff', Rosa: '#ff7fc4', Vermelho: '#ff5a52', Verde: '#4ddc7c' };
 const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
-// Canais na ordem do protocolo (W, B, G, R). O terceiro e um palpite: confirmar na aba Teste.
+// Canais na ordem do protocolo (W, B, G, R).
 const PADRAO = {
   nomes: ['Branco', 'Azul', 'Rosa', 'Vermelho'],
   rampa: true,
   duracao: 60,
   ultimoManual: [30, 20, 20, 20],
+  meusPresets: [],
   presets: [
     { nome: 'Plantado', niveis: [70, 40, 60, 60] },
     { nome: 'Realce de cores', niveis: [40, 30, 80, 70] },
@@ -24,12 +25,23 @@ const PADRAO = {
   ],
   aclimatacao: null,
   backup: null,
+  base: null,
+  temporario: null,
 };
+
+const FIXOS = PADRAO.presets;
 
 // A demo guarda em outra chave para nao misturar com a lampada de verdade.
 const CHAVE = demo ? 'luz-aquario-demo' : 'luz-aquario';
 const config = { ...structuredClone(PADRAO), ...JSON.parse(localStorage.getItem(CHAVE) ?? '{}') };
 const guardar = () => localStorage.setItem(CHAVE, JSON.stringify(config));
+// Versao anterior guardava a agenda dentro da aclimatacao.
+if (!config.meusPresets.length) {
+  config.meusPresets = config.presets.filter((p) => !FIXOS.some((f) => f.nome === p.nome));
+}
+config.presets = FIXOS;
+const todosPresets = () => [...FIXOS, ...config.meusPresets];
+if (config.aclimatacao?.base) config.base ??= { agenda: config.aclimatacao.base, semana: Array(7).fill(true) };
 
 let lampada = null;
 let controle = null;
@@ -39,7 +51,6 @@ let diasRascunho = null;
 let ocupado = 0;
 let trava = null;
 let arrastando = false;
-const linhasLog = [];
 
 function el(tag, props = {}, ...filhos) {
   const no = document.createElement(tag);
@@ -51,11 +62,7 @@ const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m %
 const minutos = (texto) => (texto ? Number(texto.slice(0, 2)) * 60 + Number(texto.slice(3, 5)) : null);
 const status = (texto) => { $('#status').textContent = texto; };
 
-function registrar(linha) {
-  linhasLog.push(`${new Date().toLocaleTimeString('pt-BR')} ${linha}`);
-  if (linhasLog.length > 300) linhasLog.shift();
-  $('#log').value = linhasLog.join('\n');
-}
+const registrar = (linha) => console.debug(linha);
 
 // Tela acesa enquanto uma rampa roda (se o navegador permitir).
 async function manterAcesa(ligar) {
@@ -68,7 +75,6 @@ async function manterAcesa(ligar) {
 async function executar(texto, tarefa) {
   ocupado++;
   status(texto);
-  $('#parar').hidden = !config.rampa;
   manterAcesa(true);
   try {
     const ok = (await tarefa()) !== false;
@@ -81,7 +87,6 @@ async function executar(texto, tarefa) {
   } finally {
     ocupado--;
     if (!ocupado) {
-      $('#parar').hidden = true;
       manterAcesa(false);
       if (lampada) status(`Conectado: ${transporte.nome}`);
     }
@@ -100,7 +105,9 @@ async function conectar() {
     const nova = new Lampada(transporte, { log: registrar });
     await nova.iniciar();
     lampada = nova;
-    controle = new Controle(lampada, { duracao: () => config.duracao, comRampa: () => config.rampa, aoMudar: desenharAgora });
+    controle = new Controle(lampada, {
+      memoria: config, guardar, duracao: () => config.duracao, comRampa: () => config.rampa, aoMudar: desenharAgora,
+    });
     if (!config.backup && lampada.agendaCompleta) {
       config.backup = { registros: lampada.registros, semana: lampada.semana, data: new Date().toISOString() };
       guardar();
@@ -108,9 +115,10 @@ async function conectar() {
     $('#tela-conectar').hidden = true;
     $('#app').hidden = false;
     status(`Conectado: ${transporte.nome}`);
+    await executar('Conferindo a agenda…', () => controle.sincronizar());
     carregarRascunho();
     desenharTudo();
-    await atualizarAclimatacao();
+    if (!lampada.agendaCompleta) alert('Não consegui ler a agenda inteira. Desconecte e conecte de novo.');
   } catch (erro) {
     registrar(`ERRO ${erro.message}`);
     status('Desconectado');
@@ -149,6 +157,7 @@ function criarCanais() {
     barra.oninput = () => { arrastando = true; valor.textContent = `${barra.value}%`; };
     barra.onchange = () => {
       arrastando = false;
+      if (!controle) return;
       const alvo = [...$('#canais').querySelectorAll('input')].map((b) => Number(b.value));
       config.ultimoManual = alvo;
       guardar();
@@ -159,57 +168,115 @@ function criarCanais() {
 }
 
 function desenharAgora() {
-  if (!lampada) return;
+  if (!lampada || !controle) return;
   const { ligada, auto } = lampada.estado;
+  const alvo = controle.alvo();
   const atual = controle.atual();
-  $('#energia').textContent = (ligada ? 'Desligar' : 'Ligar') + (config.rampa ? ' (com rampa)' : '');
+  const t = config.temporario;
+  const andando = controle.emRampa();
+  $('#energia').textContent = (alvo.some((v) => v > 0) ? 'Desligar' : 'Ligar') + (config.rampa ? ' (com rampa)' : '');
   desenharRampa();
   if (!arrastando) {
     $('#canais').querySelectorAll('.canal').forEach((linha, i) => {
-      linha.querySelector('input').value = atual[i];
-      linha.querySelector('span:last-child').textContent = `${atual[i]}%`;
+      linha.querySelector('input').value = alvo[i];
+      linha.querySelector('span:last-child').textContent = atual[i] === alvo[i] ? `${alvo[i]}%` : `${atual[i]}% → ${alvo[i]}%`;
     });
   }
-  $('#aviso').hidden = ocupado > 0 || (ligada && auto);
-  $('#aviso-texto').textContent = ligada
-    ? 'Modo manual: a agenda está parada.'
-    : 'Lâmpada desligada: a agenda não roda até você ligar.';
-  $('#lido').textContent = `${ligada ? 'Ligada' : 'Desligada'}, ${auto ? 'automático' : 'manual'}. `
-    + `Níveis informados: ${lampada.estado.niveis.join(' / ')}. Previsto pela agenda: ${controle.agendado()?.join(' / ') ?? 'sem agenda hoje'}.`;
+  $('#parar').hidden = !(andando || (ocupado && config.rampa));
+  $('#situacao').textContent = andando
+    ? `A lâmpada está mudando sozinha e termina às ${hhmm(t.fim)}. Pode fechar.`
+    : '';
+  const manual = !ligada || !auto;
+  $('#aviso').hidden = ocupado > 0 || !(manual || t?.alvo);
+  $('#aviso-texto').textContent = manual
+    ? 'A agenda está parada.'
+    : 'Ajuste seu gravado na lâmpada. A agenda normal volta quando você tocar aqui ou abrir o app outro dia.';
+}
+
+function amostra(niveis) {
+  return el('div', { className: 'amostra' }, ...config.nomes.map((nome, c) => {
+    const bola = el('i');
+    bola.style.background = CORES[nome];
+    bola.style.opacity = String(niveis[c] ? 0.35 + (niveis[c] / 100) * 0.65 : 0.12);
+    return el('span', {}, bola, `${nome} ${niveis[c]}%`);
+  }));
+}
+
+function barrasDeCor(niveis, aoMudar = () => {}) {
+  return config.nomes.map((nome, c) => {
+    const valor = el('span', { textContent: `${niveis[c]}%` });
+    const barra = el('input', { type: 'range', min: 0, max: 100, value: niveis[c] });
+    barra.style.setProperty('--cor', CORES[nome]);
+    barra.oninput = () => {
+      niveis[c] = Number(barra.value);
+      valor.textContent = `${barra.value}%`;
+      aoMudar();
+    };
+    return el('div', { className: 'canal' }, el('div', {}, el('span', { textContent: nome }), valor), barra);
+  });
+}
+
+let editando = null; // indice em meusPresets
+
+function editorDePreset(i) {
+  const original = config.meusPresets[i];
+  const nome = el('input', { type: 'text', value: original.nome, maxLength: 30 });
+  const niveis = [...original.niveis];
+  const salvar = el('button', { textContent: 'Salvar' });
+  salvar.onclick = () => {
+    config.meusPresets[i] = { nome: nome.value.trim() || original.nome, niveis };
+    editando = null;
+    guardar();
+    desenharPresets();
+  };
+  const cancelar = el('button', { textContent: 'Cancelar' });
+  cancelar.onclick = () => { editando = null; desenharPresets(); };
+  return el('div', { className: 'preset' },
+    el('label', { className: 'linha' }, 'Nome ', nome),
+    ...barrasDeCor(niveis),
+    el('div', { className: 'acoes' }, salvar, cancelar));
+}
+
+function cartaoDePreset(preset, i) {
+  const usar = el('button', { textContent: preset.nome, className: 'usar' });
+  usar.onclick = () => {
+    if (!controle) return;
+    config.ultimoManual = preset.niveis;
+    guardar();
+    executar(`Indo para ${preset.nome}…`, () => controle.irPara(preset.niveis));
+  };
+  const cartao = el('div', { className: 'preset' }, usar, amostra(preset.niveis));
+  const meu = i - FIXOS.length;
+  if (meu >= 0) {
+    const editar = el('button', { textContent: 'Editar' });
+    editar.onclick = () => { editando = meu; desenharPresets(); };
+    const excluir = el('button', { textContent: 'Excluir' });
+    excluir.onclick = () => {
+      if (!confirm(`Excluir o preset "${preset.nome}"?`)) return;
+      config.meusPresets.splice(meu, 1);
+      editando = null;
+      guardar();
+      desenharPresets();
+    };
+    cartao.append(el('div', { className: 'acoes' }, editar, excluir));
+  }
+  return cartao;
 }
 
 function desenharPresets() {
-  $('#presets').replaceChildren(...config.presets.map((preset, i) => {
-    const botao = el('button', { textContent: preset.nome });
-    botao.onclick = () => {
-      config.ultimoManual = preset.niveis;
-      guardar();
-      executar(`Indo para ${preset.nome}…`, () => controle.irPara(preset.niveis));
-    };
-    // Segurar (ou botao direito) apaga o preset.
-    botao.oncontextmenu = (e) => {
-      e.preventDefault();
-      if (confirm(`Apagar o preset "${preset.nome}"?`)) {
-        config.presets.splice(i, 1);
-        guardar();
-        desenharPresets();
-      }
-    };
-    return botao;
-  }));
-  $('#g-preset').replaceChildren(...config.presets.map((p, i) => el('option', { value: i, textContent: p.nome })));
+  $('#presets').replaceChildren(...todosPresets().map((preset, i) => (
+    editando !== null && i === FIXOS.length + editando ? editorDePreset(editando) : cartaoDePreset(preset, i)
+  )));
+  const escolhido = $('#g-preset').value;
+  $('#g-preset').replaceChildren(...todosPresets().map((p, i) => el('option', { value: i, textContent: p.nome })));
+  if (escolhido && Number(escolhido) < todosPresets().length) $('#g-preset').value = escolhido;
 }
 
 // ---------- aba Horarios ----------
 
-function agendaDaLampada() {
-  const ac = config.aclimatacao;
-  return ac ? structuredClone(ac.base) : deRegistros(lampada.registros);
-}
-
 function carregarRascunho() {
-  rascunho = agendaDaLampada();
-  diasRascunho = [...(lampada.semana ?? Array(7).fill(true))];
+  rascunho = structuredClone(config.base?.agenda ?? { amanhecer: null, anoitecer: null, pontos: [] });
+  diasRascunho = [...(config.base?.semana ?? Array(7).fill(true))];
   if (rascunho.amanhecer != null) $('#g-amanhecer').value = hhmm(rascunho.amanhecer);
   if (rascunho.anoitecer != null) $('#g-anoitecer').value = hhmm(rascunho.anoitecer);
 }
@@ -331,7 +398,7 @@ function montarDia() {
       amanhecer: minutos($('#g-amanhecer').value),
       anoitecer: minutos($('#g-anoitecer').value),
       rampa: Number($('#g-rampa').value),
-      niveis: config.presets[Number($('#g-preset').value)]?.niveis ?? config.ultimoManual,
+      niveis: todosPresets()[Number($('#g-preset').value)]?.niveis ?? config.ultimoManual,
       siesta: $('#g-siesta').checked
         ? { inicio: minutos($('#g-s-inicio').value), fim: minutos($('#g-s-fim').value) }
         : null,
@@ -343,28 +410,12 @@ function montarDia() {
 }
 
 async function gravar() {
-  if (!lampada.agendaCompleta) {
-    return alert('Não consegui ler a agenda inteira da lâmpada, então não vou gravar por cima. Copie o registro na aba Teste.');
-  }
   const problema = validar(rascunho);
   if (problema) return alert(problema);
   if (!diasRascunho.some(Boolean)) return alert('Marque pelo menos um dia da semana.');
   if (!confirm('Gravar esta agenda na lâmpada?')) return;
   const agenda = structuredClone(rascunho);
-  const ac = config.aclimatacao;
-  let enviada = agenda;
-  if (ac) {
-    ac.base = agenda;
-    ac.fator = null; // so vale depois de gravado
-    enviada = escalar(agenda, fatorAclimatacao(ac, new Date()));
-    guardar();
-  }
-  await executar('Gravando agenda…', async () => {
-    const ok = await controle.gravarAgenda(enviada, diasRascunho);
-    if (ok && ac) { ac.fator = fatorAclimatacao(ac, new Date()); guardar(); }
-    if (ok) alert('Agenda gravada.');
-    return ok;
-  });
+  if (await executar('Gravando agenda…', () => controle.salvarAgenda(agenda, diasRascunho))) alert('Agenda gravada.');
 }
 
 // ---------- extras ----------
@@ -377,67 +428,24 @@ function desenharAclimatacao() {
     : '';
 }
 
-async function atualizarAclimatacao() {
-  const ac = config.aclimatacao;
-  if (!ac) return;
-  const fator = fatorAclimatacao(ac, new Date());
-  if (fator === ac.fator) return;
-  if (!lampada.agendaCompleta) return;
-  const ok = await executar('Atualizando aclimatação…', () => controle.gravarAgenda(escalar(ac.base, fator), lampada.semana));
-  if (!ok) return;
-  ac.fator = fator;
-  if (fator >= 1) config.aclimatacao = null;
-  guardar();
-  desenharAclimatacao();
-}
-
 async function alternarAclimatacao() {
-  const ac = config.aclimatacao;
-  if (ac) {
-    if (!confirm('Voltar a agenda para 100% agora (com rampa)?')) return;
+  if (config.aclimatacao) {
+    if (!confirm('Voltar a agenda para 100% agora?')) return;
     config.aclimatacao = null;
-    guardar();
-    await executar('Voltando ao normal…', () => controle.gravarAgenda(ac.base, lampada.semana));
   } else {
-    const base = deRegistros(lampada.registros);
-    if (validar(base)) return alert('Grave uma agenda completa antes (aba Horários).');
-    const novo = { base, inicio: new Date().toISOString(), de: Number($('#ac-de').value), dias: Number($('#ac-dias').value) };
+    if (!config.base || validar(config.base.agenda)) return alert('Grave uma agenda completa antes (aba Horários).');
+    const novo = { inicio: new Date().toISOString(), de: Number($('#ac-de').value), dias: Number($('#ac-dias').value) };
     if (!(novo.de >= 10 && novo.de <= 90 && novo.dias >= 3)) return alert('Use de 10 a 90% e pelo menos 3 dias.');
-    if (!lampada.agendaCompleta) return alert('Não consegui ler a agenda inteira da lâmpada.');
-    const fator = fatorAclimatacao(novo, new Date());
     config.aclimatacao = novo;
-    guardar();
-    if (await executar('Começando aclimatação…', () => controle.gravarAgenda(escalar(base, fator), lampada.semana))) {
-      novo.fator = fator;
-      guardar();
-    }
   }
-  carregarRascunho();
-  desenharEditor();
+  guardar();
+  await executar('Gravando agenda…', () => controle.voltarAgenda());
   desenharAclimatacao();
-}
-
-// ---------- teste ----------
-
-function desenharTeste() {
-  $('#teste-canais').replaceChildren(...config.nomes.map((nome, i) => {
-    const escolha = el('select', {}, ...Object.keys(CORES).map((c) => el('option', { value: c, textContent: c })));
-    escolha.value = nome;
-    escolha.onchange = () => {
-      config.nomes[i] = escolha.value;
-      guardar();
-      desenharTudo();
-    };
-    const botao = el('button', { textContent: `Testar canal ${i + 1}` });
-    botao.onclick = () => executar(`Canal ${i + 1} a 10%…`, () => controle.irPara([0, 1, 2, 3].map((c) => (c === i ? 10 : 0))));
-    return el('div', { className: 'linha' }, botao, escolha);
-  }));
 }
 
 function desenharTudo() {
   criarCanais();
   desenharPresets();
-  desenharTeste();
   desenharAclimatacao();
   desenharEditor();
   desenharAgora();
@@ -446,25 +454,26 @@ function desenharTudo() {
 // ---------- eventos ----------
 
 $('#conectar').onclick = conectar;
-$('#energia').onclick = () => (lampada.estado.ligada
-  ? executar('Desligando aos poucos…', () => controle.desligar())
-  : executar('Ligando aos poucos…', () => controle.ligar(config.ultimoManual)));
-$('#parar').onclick = () => controle.cancelar();
+$('#energia').onclick = () => (controle.alvo().some((v) => v > 0)
+  ? executar('Desligando…', () => controle.desligar())
+  : executar('Ligando…', () => controle.ligar(config.ultimoManual)));
+$('#parar').onclick = () => executar('Parando…', () => controle.parar());
 $('#aviso-voltar').onclick = () => executar('Voltando para a agenda…', () => controle.voltarAgenda());
-desenharRampa();
-$('#rampa').onchange = (e) => {
-  config.rampa = e.target.checked;
+
+// Trocar a rampa vale na hora, inclusive para a mudanca que ja esta em andamento.
+function aplicarRampa() {
   guardar();
-  if (!config.rampa) controle?.cancelar();
   desenharRampa();
-  desenharAgora();
-};
+  if (controle) executar('Aplicando…', () => controle.refazer());
+}
+desenharRampa();
+$('#rampa').onchange = (e) => { config.rampa = e.target.checked; aplicarRampa(); };
 $('#duracao').value = String(config.duracao);
-$('#duracao').onchange = (e) => { config.duracao = Number(e.target.value); guardar(); };
+$('#duracao').onchange = (e) => { config.duracao = Number(e.target.value); aplicarRampa(); };
 $('#salvar-preset').onclick = () => {
   const nome = prompt('Nome do preset:')?.trim();
   if (!nome) return;
-  config.presets.push({ nome, niveis: controle.atual() });
+  config.meusPresets.push({ nome, niveis: controle.alvo() });
   guardar();
   desenharPresets();
 };
@@ -486,32 +495,18 @@ $('#gravar').onclick = gravar;
 $('#descartar').onclick = () => { carregarRascunho(); desenharEditor(); };
 
 $('#foto').onclick = () => {
-  if (confirm('Subir para 100% por 10 minutos? Deixe esta tela aberta até terminar.')) {
-    executar('Modo foto…', () => controle.foto(10));
-  }
+  if (confirm('Subir para 100% por 10 minutos?')) executar('Modo foto…', () => controle.foto(10));
 };
 $('#ac-botao').onclick = alternarAclimatacao;
 
-$('#teste-apagar').onclick = () => executar('Apagando…', () => controle.irPara([0, 0, 0, 0]));
-$('#relogio').onclick = () => executar('Acertando relógio…', () => lampada.ajustarRelogio());
 $('#restaurar').onclick = async () => {
   const b = config.backup;
-  if (!b) return alert('Ainda não há backup.');
+  if (!b) return alert('Ainda não há cópia.');
   if (!confirm(`Regravar a agenda que estava na lâmpada em ${new Date(b.data).toLocaleString('pt-BR')}?`)) return;
-  config.aclimatacao = null;
-  guardar();
-  await executar('Restaurando backup…', () => controle.gravarRegistros(b.registros, b.semana ?? lampada.semana));
+  await executar('Restaurando…', () => controle.restaurar(b.registros, b.semana ?? Array(7).fill(true)));
   carregarRascunho();
   desenharEditor();
   desenharAclimatacao();
-};
-$('#copiar').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($('#log').value);
-    status('Registro copiado');
-  } catch {
-    $('#log').select();
-  }
 };
 
 for (const botao of document.querySelectorAll('nav button')) {
@@ -523,6 +518,6 @@ for (const botao of document.querySelectorAll('nav button')) {
 }
 
 arrastar();
-setInterval(() => { if (lampada && !ocupado && !arrastando) desenharAgora(); }, 30000);
+setInterval(() => { if (lampada && !ocupado && !arrastando) desenharAgora(); }, 10000);
 addEventListener('beforeunload', (e) => { if (ocupado) e.preventDefault(); });
 if (demo) status('Modo demonstração');

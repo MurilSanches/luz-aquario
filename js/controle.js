@@ -1,7 +1,10 @@
-// Com a rampa ligada (padrao) a luz nunca muda de uma vez; desligada, muda na hora.
-import { deRegistros, nivelNaHora, paraRegistros } from './curva.js';
+// Toda cor vira um programa gravado na lampada, que continua valendo sem o celular.
+// Rampa de 1 min ou mais: a propria lampada faz. Menor que isso: o celular faz.
+import { compor, deRegistros, escalar, fatorAclimatacao, nivelNaHora, paraRegistros } from './curva.js';
 
 const APAGADO = [0, 0, 0, 0];
+const VAZIA = { amanhecer: null, anoitecer: null, pontos: [] };
+const TODOS_OS_DIAS = Array(7).fill(true);
 
 function esperarPadrao(ms, sinal) {
   return new Promise((resolve) => {
@@ -34,26 +37,69 @@ export async function rampa({ de, para, segundos, enviar, esperar, sinal }) {
 }
 
 export class Controle {
-  constructor(lampada, { agora = () => new Date(), esperar = esperarPadrao, duracao = () => 60, comRampa = () => true, aoMudar = () => {} } = {}) {
-    Object.assign(this, { lampada, agora, esperar, duracao, comRampa, aoMudar });
-    this.atual_ = Promise.resolve();
+  // memoria: { base: {agenda, semana}, temporario, aclimatacao } (persistida por quem chama)
+  constructor(lampada, {
+    memoria, guardar = () => {}, agora = () => new Date(), esperar = esperarPadrao,
+    duracao = () => 60, comRampa = () => true, aoMudar = () => {},
+  }) {
+    Object.assign(this, { lampada, memoria, guardar, agora, esperar, duracao, comRampa, aoMudar });
+    this.anterior = Promise.resolve();
     this.abortar = null;
+    this.pedido = null;
   }
 
-  // Previsao da agenda para agora. null se hoje nao ha agenda rodando.
-  agendado() {
+  momento() {
     const d = this.agora();
-    if (!this.lampada.semana?.[d.getDay()]) return null;
-    const minuto = d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
-    return nivelNaHora(deRegistros(this.lampada.registros), minuto);
+    return {
+      d,
+      data: d.toDateString(),
+      minuto: d.getHours() * 60 + d.getMinutes(),
+      fracao: d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60,
+    };
   }
 
-  // O que a lampada deve estar mostrando.
+  // Agenda normal, ja com a aclimatacao.
+  efetiva() {
+    const { base, aclimatacao } = this.memoria;
+    if (!base) return VAZIA;
+    return aclimatacao ? escalar(base.agenda, fatorAclimatacao(aclimatacao, this.agora())) : base.agenda;
+  }
+
+  baseDeHoje() {
+    return this.memoria.base?.semana[this.agora().getDay()] ? this.efetiva() : VAZIA;
+  }
+
+  // O que o programa gravado na lampada preve para agora.
+  agendado() {
+    const { d, fracao } = this.momento();
+    if (!this.lampada.semana?.[d.getDay()]) return null;
+    return nivelNaHora(deRegistros(this.lampada.registros), fracao);
+  }
+
   atual() {
     const { ligada, auto, niveis } = this.lampada.estado;
     if (!ligada) return [...APAGADO];
     if (auto) return this.agendado() ?? [...niveis];
     return [...niveis];
+  }
+
+  // Para onde a luz esta indo.
+  alvo() {
+    if (!this.lampada.estado.ligada) return [...APAGADO];
+    if (this.pedido?.para) return [...this.pedido.para];
+    const t = this.memoria.temporario;
+    if (!this.pedido && t?.alvo) return [...t.alvo];
+    // Voltando para a agenda: o destino e o que ela pede no fim da rampa.
+    if (this.pedido || (t && !t.foto && this.emRampa())) {
+      return nivelNaHora(this.baseDeHoje(), this.pedido ? this.momento().minuto : t.fim) ?? this.atual();
+    }
+    return this.atual();
+  }
+
+  emRampa() {
+    const t = this.memoria.temporario;
+    const { data, fracao } = this.momento();
+    return !!t && t.data === data && fracao < t.fim;
   }
 
   cancelar() {
@@ -65,27 +111,11 @@ export class Controle {
     this.cancelar();
     const controlador = new AbortController();
     this.abortar = controlador;
-    const resultado = this.atual_.then(() => (controlador.signal.aborted ? false : tarefa(controlador.signal)));
-    this.atual_ = resultado.catch(() => {});
-    return resultado.finally(() => this.aoMudar());
-  }
-
-  async rampar(para, sinal, segundos) {
-    if (!this.comRampa()) {
-      if (sinal.aborted) return false;
-      await this.lampada.niveis(para);
+    const resultado = this.anterior.then(() => (controlador.signal.aborted ? false : tarefa(controlador.signal)));
+    this.anterior = resultado.catch(() => {});
+    return resultado.finally(() => {
+      if (this.abortar === controlador) this.pedido = null;
       this.aoMudar();
-      return true;
-    }
-    const de = [...this.lampada.estado.niveis];
-    const maiorSalto = Math.max(...para.map((v, i) => Math.abs(v - de[i])));
-    const tempo = segundos ?? Math.max(3, (this.duracao() * maiorSalto) / 100);
-    return rampa({
-      de, para, segundos: tempo, sinal, esperar: this.esperar,
-      enviar: async (nivel) => {
-        await this.lampada.niveis(nivel);
-        this.aoMudar();
-      },
     });
   }
 
@@ -100,76 +130,141 @@ export class Controle {
     await this.lampada.niveis(nivel);
   }
 
-  irPara(alvo) {
-    return this.operar(async (sinal) => {
+  // Grava o que mudou e deixa a lampada seguir sozinha.
+  async programar(registros, semana, temporario) {
+    const { data } = this.momento();
+    this.memoria.temporario = { ...temporario, data, pendente: true };
+    this.guardar();
+    await this.lampada.ajustarRelogio(this.agora());
+    for (const novo of registros) {
+      const velho = this.lampada.registros[novo.slot];
+      const igual = velho && velho.ativo === novo.ativo && velho.minuto === novo.minuto
+        && String(velho.niveis) === String(novo.niveis);
+      if (!igual) await this.lampada.salvarRegistro(novo);
+    }
+    if (String(this.lampada.semana?.map(Boolean)) !== String(semana.map(Boolean))) await this.lampada.salvarSemana(semana);
+    await this.lampada.definirModo({ ligada: true, auto: true });
+    this.memoria.temporario = temporario;
+    const ac = this.memoria.aclimatacao;
+    if (ac) {
+      ac.fator = fatorAclimatacao(ac, this.agora());
+      if (ac.fator >= 1) this.memoria.aclimatacao = null;
+    }
+    this.guardar();
+  }
+
+  // para = null volta para a agenda normal. manter = minutos nas cores antes de voltar (modo foto).
+  mudar(para, { instantaneo = false, manter = null } = {}) {
+    if (!this.lampada.agendaCompleta) {
+      return Promise.reject(new Error('Não li a agenda inteira da lâmpada; reconecte antes de mudar.'));
+    }
+    const operacao = this.operar(async (sinal) => {
+      const comRampa = !instantaneo && this.comRampa();
+      const segundos = this.duracao();
+      let naLampada = comRampa && segundos >= 60;
+      if (comRampa && !naLampada) {
+        await this.assumirManual();
+        const destino = para ?? nivelNaHora(this.baseDeHoje(), this.momento().minuto) ?? APAGADO;
+        const chegou = await rampa({
+          de: [...this.lampada.estado.niveis], para: destino, segundos, sinal, esperar: this.esperar,
+          enviar: async (nivel) => {
+            await this.lampada.niveis(nivel);
+            this.aoMudar();
+          },
+        });
+        if (!chegou) return false;
+      }
       await this.assumirManual();
-      return this.rampar(alvo, sinal);
+      const { d, data, minuto } = this.momento();
+      const de = [...this.lampada.estado.niveis];
+      if (naLampada && !para) {
+        const previsto = nivelNaHora(this.baseDeHoje(), minuto) ?? APAGADO;
+        if (previsto.every((v, i) => Math.abs(v - de[i]) <= 3)) naLampada = false;
+      }
+      const semana = [...this.memoria.base.semana];
+      if (!para && !naLampada) {
+        await this.programar(paraRegistros(this.efetiva()), semana, null);
+        return true;
+      }
+      const { agenda, fim } = compor({
+        base: this.baseDeHoje(), agora: minuto, de, para, manter,
+        rampa: naLampada ? Math.round(segundos / 60) : 0,
+      });
+      semana[d.getDay()] = true;
+      const foto = manter != null;
+      await this.programar(paraRegistros(agenda), semana, {
+        data, foto, alvo: foto ? null : para, fim: foto ? fim + manter + 2 : fim,
+      });
+      return true;
     });
+    this.pedido = { para: manter == null ? para : null };
+    return operacao;
+  }
+
+  irPara(alvo) {
+    return this.mudar(alvo);
   }
 
   desligar() {
-    return this.operar(async (sinal) => {
-      if (!this.lampada.estado.ligada) return true;
-      await this.assumirManual();
-      if (!(await this.rampar([...APAGADO], sinal))) return false;
-      await this.lampada.definirModo({ ligada: false, auto: false });
-      return true;
-    });
+    return this.mudar([...APAGADO]);
   }
 
-  // Se a agenda pede luz agora, sobe ate ela e devolve o controle para a lampada.
+  // Se a agenda pede luz agora, volta para ela; senao usa as cores de reserva.
   ligar(reserva) {
-    return this.operar(async (sinal) => {
-      const previsto = this.agendado();
-      const temAgenda = previsto?.some((v) => v > 0);
-      await this.assumirManual();
-      if (!(await this.rampar(temAgenda ? previsto : reserva, sinal))) return false;
-      if (temAgenda) await this.lampada.definirModo({ ligada: true, auto: true });
-      return true;
-    });
+    const previsto = nivelNaHora(this.baseDeHoje(), this.momento().minuto);
+    return this.mudar(previsto?.some((v) => v > 0) ? null : reserva);
   }
 
   voltarAgenda() {
-    return this.operar((sinal) => this.retomar(sinal));
+    return this.mudar(null);
   }
 
-  async retomar(sinal) {
-    await this.assumirManual();
-    if (!(await this.rampar(this.agendado() ?? [...APAGADO], sinal))) return false;
-    await this.lampada.definirModo({ ligada: true, auto: true });
-    return true;
-  }
-
-  // registros: os 10 da lampada. Segura a luz enquanto grava, depois sobe/desce ate a nova agenda.
-  gravarRegistros(registros, semana) {
-    return this.operar(async (sinal) => {
-      const estavaNaAgenda = this.lampada.estado.ligada && this.lampada.estado.auto;
-      if (estavaNaAgenda) await this.assumirManual();
-      await this.lampada.ajustarRelogio(this.agora());
-      for (const registro of registros) await this.lampada.salvarRegistro(registro);
-      await this.lampada.salvarSemana(semana);
-      if (estavaNaAgenda) await this.retomar(sinal);
-      return true;
-    });
-  }
-
-  gravarAgenda(agenda, semana) {
-    return this.gravarRegistros(paraRegistros(agenda), semana);
-  }
-
-  // Luz forte por um tempo e volta como estava.
   foto(minutos) {
-    return this.operar(async (sinal) => {
-      const { ligada, auto } = this.lampada.estado;
-      const antes = this.atual();
+    return this.mudar([100, 100, 100, 100], { manter: minutos });
+  }
+
+  parar() {
+    return this.mudar(this.atual(), { instantaneo: true });
+  }
+
+  // Depois de trocar o tempo ou o liga/desliga da rampa: aplica no que esta em andamento.
+  refazer() {
+    if (this.pedido) return this.mudar(this.pedido.para);
+    const t = this.memoria.temporario;
+    if (!t || t.foto || !this.emRampa()) return Promise.resolve(true);
+    return this.mudar(t.alvo);
+  }
+
+  salvarAgenda(agenda, semana) {
+    this.memoria.base = { agenda, semana: [...semana] };
+    return this.mudar(null);
+  }
+
+  restaurar(registros, semana) {
+    this.memoria.base = { agenda: deRegistros(registros), semana: [...semana] };
+    this.memoria.aclimatacao = null;
+    return this.operar(async () => {
       await this.assumirManual();
-      if (!(await this.rampar([100, 100, 100, 100], sinal))) return false;
-      await this.esperar(minutos * 60000, sinal);
-      if (sinal.aborted) return false;
-      if (ligada && auto) return this.retomar(sinal);
-      if (!(await this.rampar(antes, sinal))) return false;
-      if (!ligada) await this.lampada.definirModo({ ligada: false, auto: false });
+      await this.programar(registros, semana, null);
       return true;
     });
+  }
+
+  // Ao conectar: aprende a agenda da lampada e desfaz ajuste temporario de outro dia.
+  async sincronizar() {
+    if (!this.lampada.agendaCompleta) return false;
+    const { temporario: t, aclimatacao: ac } = this.memoria;
+    if (!t && (!ac || !this.memoria.base)) {
+      this.memoria.base = {
+        agenda: deRegistros(this.lampada.registros),
+        semana: [...(this.lampada.semana ?? TODOS_OS_DIAS)],
+      };
+      this.guardar();
+    }
+    const { data, fracao } = this.momento();
+    const venceu = t && (t.pendente || t.data !== data || (!t.alvo && fracao >= t.fim));
+    const mudouAclimatacao = !t && ac && fatorAclimatacao(ac, this.agora()) !== ac.fator;
+    if (venceu || mudouAclimatacao) return this.mudar(null);
+    return true;
   }
 }

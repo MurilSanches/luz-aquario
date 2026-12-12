@@ -5,7 +5,7 @@ Projeto pessoal, sem ligação com a Ocean Tech.
 
 - iPhone: abrir no navegador **Bluefy**. Android/computador: Chrome.
 - `?demo` no fim do endereço usa uma lâmpada de mentira.
-- Toda mudança de luz feita pela página é em rampa; a tela precisa ficar aberta até terminar.
+- Rampa opcional. De 1 minuto para cima a própria lâmpada faz (programa temporário gravado nela); abaixo disso a tela precisa ficar aberta.
 
 ## Desenvolvimento
 
@@ -22,6 +22,6 @@ Sem build. `npm test` roda os testes; `npm start` serve em http://localhost:8137
 
 Referência de comportamento do protocolo: [Acará Controle](https://github.com/jeanthomaz/discus-fish-control).
 
-## A confirmar na lâmpada real
+## Confirmado na lâmpada real (TO-L-D672)
 
-Qual canal é qual cor; se ela faz transição suave entre os pontos; se trocar de automático para manual pisca; se a agenda roda com o celular longe.
+Muda as cores pela página e sobe sozinha entre os pontos gravados.
