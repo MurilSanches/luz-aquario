@@ -13,6 +13,7 @@ const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 // Canais na ordem do protocolo (W, B, G, R). O terceiro e um palpite: confirmar na aba Teste.
 const PADRAO = {
   nomes: ['Branco', 'Azul', 'Rosa', 'Vermelho'],
+  rampa: true,
   duracao: 60,
   ultimoManual: [30, 20, 20, 20],
   presets: [
@@ -67,7 +68,7 @@ async function manterAcesa(ligar) {
 async function executar(texto, tarefa) {
   ocupado++;
   status(texto);
-  $('#parar').hidden = false;
+  $('#parar').hidden = !config.rampa;
   manterAcesa(true);
   try {
     const ok = (await tarefa()) !== false;
@@ -99,7 +100,7 @@ async function conectar() {
     const nova = new Lampada(transporte, { log: registrar });
     await nova.iniciar();
     lampada = nova;
-    controle = new Controle(lampada, { duracao: () => config.duracao, aoMudar: desenharAgora });
+    controle = new Controle(lampada, { duracao: () => config.duracao, comRampa: () => config.rampa, aoMudar: desenharAgora });
     if (!config.backup && lampada.agendaCompleta) {
       config.backup = { registros: lampada.registros, semana: lampada.semana, data: new Date().toISOString() };
       guardar();
@@ -131,6 +132,14 @@ function desconectou() {
 
 // ---------- aba Agora ----------
 
+function desenharRampa() {
+  $('#rampa').checked = config.rampa;
+  $('#linha-duracao').hidden = !config.rampa;
+  $('#dica-cores').textContent = config.rampa
+    ? 'Solte o controle e a luz vai até lá aos poucos.'
+    : 'Rampa desligada: a luz muda na hora.';
+}
+
 function criarCanais() {
   $('#canais').replaceChildren(...config.nomes.map((nome, i) => {
     const barra = el('input', { type: 'range', min: 0, max: 100, value: 0 });
@@ -153,7 +162,8 @@ function desenharAgora() {
   if (!lampada) return;
   const { ligada, auto } = lampada.estado;
   const atual = controle.atual();
-  $('#energia').textContent = ligada ? 'Desligar (com rampa)' : 'Ligar (com rampa)';
+  $('#energia').textContent = (ligada ? 'Desligar' : 'Ligar') + (config.rampa ? ' (com rampa)' : '');
+  desenharRampa();
   if (!arrastando) {
     $('#canais').querySelectorAll('.canal').forEach((linha, i) => {
       linha.querySelector('input').value = atual[i];
@@ -441,6 +451,14 @@ $('#energia').onclick = () => (lampada.estado.ligada
   : executar('Ligando aos poucos…', () => controle.ligar(config.ultimoManual)));
 $('#parar').onclick = () => controle.cancelar();
 $('#aviso-voltar').onclick = () => executar('Voltando para a agenda…', () => controle.voltarAgenda());
+desenharRampa();
+$('#rampa').onchange = (e) => {
+  config.rampa = e.target.checked;
+  guardar();
+  if (!config.rampa) controle?.cancelar();
+  desenharRampa();
+  desenharAgora();
+};
 $('#duracao').value = String(config.duracao);
 $('#duracao').onchange = (e) => { config.duracao = Number(e.target.value); guardar(); };
 $('#salvar-preset').onclick = () => {

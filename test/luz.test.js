@@ -125,3 +125,12 @@ test('operacao nova cancela a rampa em andamento', async () => {
   assert.equal(await segunda, true);
   assert.deepEqual(lampada.estado.niveis, [0, 0, 0, 0]);
 });
+
+test('com a rampa desligada a cor muda em um comando so', async () => {
+  const { controle, niveisEnviados } = await montar();
+  await controle.irPara([10, 10, 10, 10]);
+  const antes = niveisEnviados().length;
+  controle.comRampa = () => false;
+  await controle.irPara([100, 100, 100, 100]);
+  assert.deepEqual(niveisEnviados().slice(antes), [[100, 100, 100, 100]]);
+});

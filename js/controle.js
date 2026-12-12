@@ -1,4 +1,4 @@
-// Regra principal: a luz nunca muda de uma vez. Toda mudanca passa por rampa.
+// Com a rampa ligada (padrao) a luz nunca muda de uma vez; desligada, muda na hora.
 import { deRegistros, nivelNaHora, paraRegistros } from './curva.js';
 
 const APAGADO = [0, 0, 0, 0];
@@ -34,8 +34,8 @@ export async function rampa({ de, para, segundos, enviar, esperar, sinal }) {
 }
 
 export class Controle {
-  constructor(lampada, { agora = () => new Date(), esperar = esperarPadrao, duracao = () => 60, aoMudar = () => {} } = {}) {
-    Object.assign(this, { lampada, agora, esperar, duracao, aoMudar });
+  constructor(lampada, { agora = () => new Date(), esperar = esperarPadrao, duracao = () => 60, comRampa = () => true, aoMudar = () => {} } = {}) {
+    Object.assign(this, { lampada, agora, esperar, duracao, comRampa, aoMudar });
     this.atual_ = Promise.resolve();
     this.abortar = null;
   }
@@ -70,7 +70,13 @@ export class Controle {
     return resultado.finally(() => this.aoMudar());
   }
 
-  rampar(para, sinal, segundos) {
+  async rampar(para, sinal, segundos) {
+    if (!this.comRampa()) {
+      if (sinal.aborted) return false;
+      await this.lampada.niveis(para);
+      this.aoMudar();
+      return true;
+    }
     const de = [...this.lampada.estado.niveis];
     const maiorSalto = Math.max(...para.map((v, i) => Math.abs(v - de[i])));
     const tempo = segundos ?? Math.max(3, (this.duracao() * maiorSalto) / 100);

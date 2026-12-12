@@ -29,20 +29,21 @@
 <main id="app" hidden>
   <section data-aba="agora">
     <div class="cartao">
+      <label class="linha">Rampa (mudar aos poucos) <input type="checkbox" id="rampa" checked></label>
       <button id="energia" class="grande">Ligar</button>
       <button id="parar" class="secundario" hidden>Parar rampa</button>
     </div>
     <div class="cartao">
       <h2>Cores</h2>
       <div id="canais"></div>
-      <p class="dica">Solte o controle e a luz vai até lá aos poucos.</p>
+      <p class="dica" id="dica-cores"></p>
     </div>
     <div class="cartao">
       <h2>Presets</h2>
       <div id="presets" class="chips"></div>
       <button id="salvar-preset" class="secundario">Salvar cores atuais como preset</button>
     </div>
-    <div class="cartao">
+    <div class="cartao" id="linha-duracao">
       <label class="linha">Duração da rampa (0 a 100%)
         <select id="duracao">
           <option value="20">20 s</option>
