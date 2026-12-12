@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#06141b">
+<title>Luz do Aquário</title>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icone.svg" type="image/svg+xml">
+</head>
+<body>
+<header>
+  <h1>Luz do Aquário</h1>
+  <span id="status">Desconectado</span>
+</header>
+
+<section id="tela-conectar">
+  <p>Feche o app da Ocean Tech antes. A lâmpada aceita uma conexão por vez.</p>
+  <button id="conectar" class="grande">Conectar lâmpada</button>
+  <p class="dica">No iPhone, abra esta página no <b>Bluefy</b>.</p>
+</section>
+
+<div id="aviso" class="aviso" hidden>
+  <span id="aviso-texto"></span>
+  <button id="aviso-voltar">Voltar para a agenda</button>
+</div>
+
+<main id="app" hidden>
+  <section data-aba="agora">
+    <div class="cartao">
+      <button id="energia" class="grande">Ligar</button>
+      <button id="parar" class="secundario" hidden>Parar rampa</button>
+    </div>
+    <div class="cartao">
+      <h2>Cores</h2>
+      <div id="canais"></div>
+      <p class="dica">Solte o controle e a luz vai até lá aos poucos.</p>
+    </div>
+    <div class="cartao">
+      <h2>Presets</h2>
+      <div id="presets" class="chips"></div>
+      <button id="salvar-preset" class="secundario">Salvar cores atuais como preset</button>
+    </div>
+    <div class="cartao">
+      <label class="linha">Duração da rampa (0 a 100%)
+        <select id="duracao">
+          <option value="20">20 s</option>
+          <option value="60">1 min</option>
+          <option value="180">3 min</option>
+          <option value="300">5 min</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <section data-aba="horarios" hidden>
+    <div class="cartao">
+      <svg id="grafico" viewBox="0 0 360 180" role="img" aria-label="Intensidade ao longo do dia"></svg>
+      <p id="resumo"></p>
+      <p class="dica">Arraste as bolinhas para mudar o horário. S e P são nascer e pôr do sol.</p>
+    </div>
+    <div class="cartao">
+      <h2>Montar o dia</h2>
+      <label class="linha">Acende <input type="time" id="g-amanhecer" value="10:00"></label>
+      <label class="linha">Apaga <input type="time" id="g-anoitecer" value="18:00"></label>
+      <label class="linha">Rampa (minutos) <input type="number" id="g-rampa" value="60" min="10" max="240"></label>
+      <label class="linha">Cores <select id="g-preset"></select></label>
+      <label class="linha">Pausa no meio (siesta) <input type="checkbox" id="g-siesta"></label>
+      <div id="g-siesta-horas" hidden>
+        <label class="linha">Apaga às <input type="time" id="g-s-inicio" value="13:00"></label>
+        <label class="linha">Volta às <input type="time" id="g-s-fim" value="15:00"></label>
+      </div>
+      <button id="gerar" class="secundario">Montar no gráfico</button>
+    </div>
+    <div class="cartao">
+      <h2>Pontos</h2>
+      <label class="linha">Nascer do sol <input type="time" id="amanhecer"></label>
+      <label class="linha">Pôr do sol <input type="time" id="anoitecer"></label>
+      <div id="pontos"></div>
+      <button id="novo-ponto" class="secundario">+ Ponto de cor</button>
+    </div>
+    <div class="cartao">
+      <h2>Dias da semana</h2>
+      <div id="dias" class="chips"></div>
+    </div>
+    <p id="erro-agenda" class="erro"></p>
+    <button id="gravar" class="grande">Gravar na lâmpada</button>
+    <button id="descartar" class="secundario">Descartar alterações</button>
+  </section>
+
+  <section data-aba="extras" hidden>
+    <div class="cartao">
+      <h2>Modo foto / manutenção</h2>
+      <p>Sobe tudo para 100%, espera e volta como estava. <b>Deixe esta tela aberta</b>: se fechar, a luz fica forte e a agenda não volta sozinha.</p>
+      <button id="foto" class="secundario">10 minutos de luz forte</button>
+    </div>
+    <div class="cartao">
+      <h2>Aclimatação</h2>
+      <p>Para peixe ou planta nova: a agenda começa mais fraca e sobe até o normal. A lâmpada só é atualizada quando você abre esta página e conecta.</p>
+      <label class="linha">Começar em (%) <input type="number" id="ac-de" value="50" min="10" max="90"></label>
+      <label class="linha">Durante (dias) <input type="number" id="ac-dias" value="14" min="3" max="60"></label>
+      <p id="ac-estado"></p>
+      <button id="ac-botao" class="secundario">Começar aclimatação</button>
+    </div>
+  </section>
+
+  <section data-aba="teste" hidden>
+    <div class="cartao">
+      <h2>Qual canal é qual cor?</h2>
+      <p>Toque em "testar": só aquele canal sobe até 10%. Escolha a cor que acendeu.</p>
+      <div id="teste-canais"></div>
+      <button id="teste-apagar" class="secundario">Apagar (com rampa)</button>
+    </div>
+    <div class="cartao">
+      <h2>Lâmpada</h2>
+      <p id="lido"></p>
+      <button id="relogio" class="secundario">Acertar relógio da lâmpada</button>
+      <button id="restaurar" class="secundario">Restaurar agenda do backup</button>
+    </div>
+    <div class="cartao">
+      <h2>Registro Bluetooth</h2>
+      <textarea id="log" readonly rows="8"></textarea>
+      <button id="copiar" class="secundario">Copiar registro</button>
+    </div>
+  </section>
+
+  <nav>
+    <button data-ir="agora" class="ativo">Agora</button>
+    <button data-ir="horarios">Horários</button>
+    <button data-ir="extras">Extras</button>
+    <button data-ir="teste">Teste</button>
+  </nav>
+</main>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

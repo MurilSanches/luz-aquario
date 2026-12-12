@@ -1,0 +1,9 @@
+{
+  "name": "Luz do Aquário",
+  "short_name": "Aquário",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#06141b",
+  "theme_color": "#06141b",
+  "icons": [{ "src": "icone.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
