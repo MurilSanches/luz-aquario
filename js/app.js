@@ -155,10 +155,13 @@ function criarCanais() {
     barra.dataset.canal = i;
     barra.style.setProperty('--cor', CORES[nome]);
     barra.oninput = () => { arrastando = true; valor.textContent = `${barra.value}%`; };
+    barra.onpointercancel = () => { arrastando = false; };
     barra.onchange = () => {
       arrastando = false;
       if (!controle) return;
-      const alvo = [...$('#canais').querySelectorAll('input')].map((b) => Number(b.value));
+      // So o canal mexido muda; os outros mantem o destino, mesmo no meio de uma rampa.
+      const alvo = controle.alvo();
+      alvo[i] = Number(barra.value);
       config.ultimoManual = alvo;
       guardar();
       executar('Ajustando…', () => controle.irPara(alvo));
@@ -178,8 +181,8 @@ function desenharAgora() {
   desenharRampa();
   if (!arrastando) {
     $('#canais').querySelectorAll('.canal').forEach((linha, i) => {
-      linha.querySelector('input').value = alvo[i];
-      linha.querySelector('span:last-child').textContent = atual[i] === alvo[i] ? `${alvo[i]}%` : `${atual[i]}% → ${alvo[i]}%`;
+      linha.querySelector('input').value = atual[i];
+      linha.querySelector('span:last-child').textContent = atual[i] === alvo[i] ? `${atual[i]}%` : `${atual[i]}% (indo para ${alvo[i]}%)`;
     });
   }
   $('#parar').hidden = !(andando || (ocupado && config.rampa));
@@ -473,7 +476,7 @@ $('#duracao').onchange = (e) => { config.duracao = Number(e.target.value); aplic
 $('#salvar-preset').onclick = () => {
   const nome = prompt('Nome do preset:')?.trim();
   if (!nome) return;
-  config.meusPresets.push({ nome, niveis: controle.alvo() });
+  config.meusPresets.push({ nome, niveis: controle.atual() });
   guardar();
   desenharPresets();
 };
@@ -518,6 +521,7 @@ for (const botao of document.querySelectorAll('nav button')) {
 }
 
 arrastar();
-setInterval(() => { if (lampada && !ocupado && !arrastando) desenharAgora(); }, 10000);
+setInterval(desenharAgora, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) desenharAgora(); });
 addEventListener('beforeunload', (e) => { if (ocupado) e.preventDefault(); });
 if (demo) status('Modo demonstração');
