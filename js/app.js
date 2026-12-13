@@ -4,6 +4,7 @@ import { Controle } from './controle.js';
 import {
   HORAS_LIMITE, nivelNaHora, gerarDia, validar, horasDeLuz, fatorAclimatacao,
 } from './curva.js';
+import { lerEstado } from './protocolo.js';
 
 const $ = (s) => document.querySelector(s);
 const demo = new URLSearchParams(location.search).has('demo');
@@ -522,6 +523,23 @@ for (const botao of document.querySelectorAll('nav button')) {
 
 arrastar();
 setInterval(desenharAgora, 1000);
+
+// O que a propria lampada diz que esta fazendo (nao ha sensor de luz): so leitura.
+let lendo = false;
+async function lerMedido() {
+  if (!lampada || ocupado || lendo || document.hidden) return;
+  lendo = true;
+  try {
+    const { niveis } = lerEstado(await lampada.ler('estado'));
+    $('#medido').textContent = `A lâmpada informa: ${config.nomes.map((n, i) => `${n} ${niveis[i]}%`).join(' · ')}`;
+  } catch (erro) {
+    registrar(`ERRO ${erro.message}`);
+    $('#medido').textContent = 'Não consegui ler a lâmpada.';
+  } finally {
+    lendo = false;
+  }
+}
+setInterval(lerMedido, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) desenharAgora(); });
 addEventListener('beforeunload', (e) => { if (ocupado) e.preventDefault(); });
 if (demo) status('Modo demonstração');
